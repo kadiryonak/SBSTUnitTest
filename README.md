@@ -1,11 +1,16 @@
-# Genetic Algorithm Test Generator
+# SBSTUnitTest
 
-This project generates pytest test files for a target Python class using a genetic algorithm.
+A professional test generation framework using search-based techniques.
 
-## Run
+## Features
+- **Automated Test Generation**: Generates `pytest` test suites for Python classes.
+- **Search-Based Algorithms**: Implements various search-based techniques (Genetic Algorithm, ABC, Ant Colony).
+- **Efficiency**: Optimized to find high-coverage test cases.
 
+## Usage
+Run the generator using the following command:
 ```bash
-.\\vennv\\Scripts\\python.exe src\\main.py --sut-file calculator.py --class-name Calculator
+python src/main.py --sut-file calculator.py --class-name Calculator
 ```
 
-Generated tests are saved under `output/`.
+Tests are automatically saved to the `output/` directory.
