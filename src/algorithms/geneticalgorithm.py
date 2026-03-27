@@ -74,7 +74,7 @@ class GeneticAlgorithm(SearchAlgorithm):
             return {"type": "method", "object": obj_var, "method": method["name"],
                 "params": [self._random_value(p) for p in method["params"]],
                 "return_var": self._new_return_name(),
-                "assert": random.random() < self.assert_probability}
+                "assert": True}
         elif stmt_type == "field":
             field = random.choice(self.class_meta.fields)
             return {"type": "field", "object": obj_var, "field": field,
@@ -122,6 +122,103 @@ class GeneticAlgorithm(SearchAlgorithm):
 
     def _format_literal(self, value):
         return repr(value)
+
+    def _is_numeric(self, value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    def _values_match(self, actual, expected, tol=1e-9):
+        if self._is_numeric(actual) and self._is_numeric(expected):
+            return abs(float(actual) - float(expected)) <= tol
+        return actual == expected
+
+    def _oracle_result(self, method_name, current_result, params):
+        """
+        Deterministic oracle for Calculator-like stateful methods.
+        Returns: {"known": bool, "raises": str|None, "result": any}
+        """
+        try:
+            if method_name == "add" and len(params) >= 1:
+                return {"known": True, "raises": None, "result": current_result + params[0]}
+
+            if method_name == "subtract" and len(params) >= 1:
+                return {"known": True, "raises": None, "result": current_result - params[0]}
+
+            if method_name == "multiply" and len(params) >= 1:
+                return {"known": True, "raises": None, "result": current_result * params[0]}
+
+            if method_name == "divide" and len(params) >= 1:
+                if params[0] in (0, 0.0):
+                    return {"known": True, "raises": "ValueError", "result": current_result}
+                return {"known": True, "raises": None, "result": current_result / params[0]}
+
+            if method_name == "clear":
+                return {"known": True, "raises": None, "result": 0}
+
+            if method_name == "adjust_with_threshold" and len(params) >= 2:
+                delta, threshold = params[0], params[1]
+                result = current_result
+                if delta > threshold:
+                    result += delta
+                elif delta == threshold:
+                    result += 1
+                else:
+                    result -= abs(delta)
+
+                if result > 100:
+                    result = 100
+                elif result < -100:
+                    result = -100
+                return {"known": True, "raises": None, "result": result}
+
+            if method_name == "guarded_divide" and len(params) >= 3:
+                numerator, denominator, clamp = params[0], params[1], params[2]
+                if denominator in (0, 0.0):
+                    return {"known": True, "raises": "ValueError", "result": current_result}
+
+                ratio = numerator / denominator
+                if clamp and ratio > 10:
+                    ratio = 10
+                elif clamp and ratio < -10:
+                    ratio = -10
+
+                result = current_result
+                if ratio > 0:
+                    result += ratio
+                elif ratio < 0:
+                    result -= abs(ratio)
+                else:
+                    result = 0
+                return {"known": True, "raises": None, "result": result}
+
+            if method_name == "apply_window" and len(params) >= 3:
+                value, lower, upper = params[0], params[1], params[2]
+                if lower > upper:
+                    return {"known": True, "raises": "ValueError", "result": current_result}
+
+                if value < lower:
+                    result = lower
+                elif value > upper:
+                    result = upper
+                else:
+                    result = value
+
+                if result % 2 == 0:
+                    result += 2
+                else:
+                    result -= 1
+                return {"known": True, "raises": None, "result": result}
+        except Exception:
+            return {"known": False, "raises": None, "result": current_result}
+
+        return {"known": False, "raises": None, "result": current_result}
+
+    def _append_expected_assert(self, lines, left_expr, expected_value, indent="    "):
+        if isinstance(expected_value, float):
+            lines.append(
+                f"{indent}assert {left_expr} == pytest.approx({self._format_literal(expected_value)}, rel=1e-9, abs=1e-9)"
+            )
+            return
+        lines.append(f"{indent}assert {left_expr} == {self._format_literal(expected_value)}")
 
     def render_unittest(self, individual, class_name, module_name="calculator"):
         lines = [
@@ -177,6 +274,7 @@ class GeneticAlgorithm(SearchAlgorithm):
             lines.append(f"def test_scenario_{idx}():")
             obj_var = next((stmt.get("var") for stmt in scenario if stmt.get("type") == "constructor"), "obj")
             lines.append(f"    {obj_var} = {class_name}()")
+            expected_result = 0
 
             for stmt in scenario:
                 stmt_type = stmt.get("type")
@@ -187,7 +285,8 @@ class GeneticAlgorithm(SearchAlgorithm):
                 elif stmt_type == "method":
                     params = self._sanitize_method_params(stmt["method"], stmt["params"])
                     rendered_params = ", ".join(self._format_literal(p) for p in params)
-                    if stmt["method"] == "divide" and params and params[0] in (0, 0.0):
+                    oracle = self._oracle_result(stmt["method"], expected_result, params)
+                    if oracle["known"] and oracle["raises"] == "ValueError":
                         lines.append("    with pytest.raises(ValueError):")
                         lines.append(
                             f"        {stmt['object']}.{stmt['method']}({rendered_params})"
@@ -196,27 +295,36 @@ class GeneticAlgorithm(SearchAlgorithm):
                         lines.append(
                             f"    {stmt['return_var']} = {stmt['object']}.{stmt['method']}({rendered_params})"
                         )
-                        if stmt.get("assert"):
+                        if oracle["known"]:
+                            self._append_expected_assert(lines, stmt["return_var"], oracle["result"], indent="    ")
+                            self._append_expected_assert(lines, f"{stmt['object']}.result", oracle["result"], indent="    ")
+                            expected_result = oracle["result"]
+                        elif stmt.get("assert"):
                             lines.append(f"    assert {stmt['return_var']} is not None")
                 elif stmt_type == "field":
                     lines.append(f"    {stmt['var']} = {stmt['object']}.{stmt['field']}")
-                    if stmt.get("assert"):
+                    if stmt["field"] == "result":
+                        self._append_expected_assert(lines, stmt["var"], expected_result, indent="    ")
+                    elif stmt.get("assert"):
                         lines.append(f"    assert {stmt['var']} is not None")
                 elif stmt_type == "assignment":
                     value = self._format_literal(stmt["value"])
                     lines.append(f"    {stmt['object']}.{stmt['field']} = {value}")
-                    if stmt.get("assert"):
+                    if stmt["field"] == "result":
+                        expected_result = stmt["value"]
+                        self._append_expected_assert(lines, f"{stmt['object']}.{stmt['field']}", stmt["value"], indent="    ")
+                    elif stmt.get("assert"):
                         lines.append(f"    assert {stmt['object']}.{stmt['field']} == {value}")
 
         return "\n".join(lines)
 
     def evaluate_fitness(self, individual, sut_class):
         weights = {
-            "method": 0.35,
-            "branch": 0.35,
-            "exception": 0.2,
+            "method": 0.30,
+            "branch": 0.30,
+            "exception": 0.15,
             "structure": 0.05,
-            "assert": 0.05,
+            "assert": 0.20,
         }
         source_file = getattr(sut_class, "__source_file__", None)
         if not source_file:
@@ -232,39 +340,61 @@ class GeneticAlgorithm(SearchAlgorithm):
         unexpected_exceptions = 0
         total_method_calls = 0
         total_asserts = 0
+        failed_asserts = 0
         assignment_count = 0
 
         for test_scenario in individual["test_suite"]:
             try:
                 obj = None
                 local_vars = {}
+                expected_result = 0
                 for stmt in test_scenario:
                     if stmt["type"] == "constructor":
                         obj = sut_class()
                         local_vars["obj"] = obj
                     elif stmt["type"] == "method" and obj is not None:
                         total_method_calls += 1
-                        if stmt.get("assert"):
-                            total_asserts += 1
+                        oracle = self._oracle_result(stmt["method"], expected_result, stmt["params"])
+                        if oracle["known"]:
+                            total_asserts += 2
                         method = getattr(obj, stmt["method"])
                         try:
                             result = method(*stmt["params"])
                             local_vars[stmt["return_var"]] = result
                             covered_methods.add(stmt["method"])
+                            if oracle["known"]:
+                                if oracle["raises"]:
+                                    failed_asserts += 1
+                                else:
+                                    if not self._values_match(result, oracle["result"]):
+                                        failed_asserts += 1
+                                    obj_result = getattr(obj, "result", None)
+                                    if not self._values_match(obj_result, oracle["result"]):
+                                        failed_asserts += 1
+                                    expected_result = oracle["result"]
                         except Exception:
-                            if stmt["method"] == "divide" and stmt["params"] and stmt["params"][0] in (0, 0.0):
+                            if oracle["known"] and oracle["raises"]:
                                 expected_exceptions += 1
                                 covered_methods.add(stmt["method"])
                             else:
                                 unexpected_exceptions += 1
                     elif stmt["type"] == "field" and obj is not None:
                         local_vars[stmt["var"]] = getattr(obj, stmt["field"], None)
-                        if stmt.get("assert"):
+                        if stmt["field"] == "result":
+                            total_asserts += 1
+                            if not self._values_match(local_vars[stmt["var"]], expected_result):
+                                failed_asserts += 1
+                        elif stmt.get("assert"):
                             total_asserts += 1
                     elif stmt["type"] == "assignment" and obj is not None:
                         setattr(obj, stmt["field"], stmt["value"])
                         assignment_count += 1
-                        if stmt.get("assert"):
+                        if stmt["field"] == "result":
+                            expected_result = stmt["value"]
+                            total_asserts += 1
+                            if not self._values_match(getattr(obj, stmt["field"], None), stmt["value"]):
+                                failed_asserts += 1
+                        elif stmt.get("assert"):
                             total_asserts += 1
             except Exception:
                 unexpected_exceptions += 1
@@ -300,7 +430,7 @@ class GeneticAlgorithm(SearchAlgorithm):
 
         f_exception = 1.0 if unexpected_exceptions > 0 else 0.0
         f_structure = 1.0 if total_method_calls == 0 else 0.0
-        f_assert = 1.0 if total_asserts == 0 else 0.0
+        f_assert = 1.0 if total_asserts == 0 else (failed_asserts / total_asserts)
         base_score = (weights["method"] * f_method +
                       weights["branch"] * f_branch +
                       weights["exception"] * f_exception +
