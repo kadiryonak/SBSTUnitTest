@@ -1,4 +1,4 @@
-from algorithm_base import SearchAlgorithm
+from algorithms.algorithm_base import SearchAlgorithm
 
 class ArtficialBeeColony(SearchAlgorithm):
     def initialize_population(self):
