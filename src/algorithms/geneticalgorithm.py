@@ -417,7 +417,6 @@ class GeneticAlgorithm(SearchAlgorithm):
             f_branch = 1.0 - branch_reward
 
             if coverage_signature in self.coverage_archive:
-                # Duplicate coverage should be worse, but not force total collapse.
                 f_branch = min(1.0, f_branch + 0.2)
             else:
                 self.coverage_archive.add(coverage_signature)
@@ -456,21 +455,17 @@ class GeneticAlgorithm(SearchAlgorithm):
     # SELECT PARENTS — Tournament Selection + Elitism
     # ─────────────────────────────────────────────
     def select_parents(self, population):
-        """
-        Tournament Selection: rastgele tournament_size birey seç,
-        en düşük fitness'ı (minimize problem) kazanır.
-        Elitism: elite_count kadar en iyi birey direkt sonraki nesle aktarılır.
-        """
-        # 1. Elitler — fitness'a göre sırala (küçük = iyi), en iyileri al
+
+
         sorted_pop = sorted(population, key=lambda x: x["fitness"])
         elites = [copy.deepcopy(ind) for ind in sorted_pop[:self.elite_count]]
 
-        # 2. Geri kalan için turnuva seçimi
+
         def tournament(pop):
             contestants = random.sample(pop, self.tournament_size)
             return min(contestants, key=lambda x: x["fitness"])  # minimize
 
-        # Popülasyon - elit sayısı kadar ebeveyn çifti üret
+
         parents = []
         needed = self.population_size - self.elite_count
         for _ in range(needed):
@@ -480,34 +475,27 @@ class GeneticAlgorithm(SearchAlgorithm):
 
         return elites, parents
 
-    # ─────────────────────────────────────────────
-    # CROSSOVER — SPR (Bağıl Tek Noktalı Çaprazlama)
-    # Tez Bölüm 3.5.4 — en iyi performans gösteren yöntem
-    # ─────────────────────────────────────────────
+
     def crossover(self, parent1, parent2):
-        """
-        SPR: Her iki ebeveynin boyutuna orantılı ayrım noktası belirlenir.
-        AyrimNoktasi = floor(ParentSize * AyrimOrani) + 1
-        Bloat kontrolü: MAX_TEST_SUITE_SIZE sınırı korunur.
-        """
+
         suite1 = parent1["test_suite"]
         suite2 = parent2["test_suite"]
 
-        # Orantılı ayrım noktaları (tez formülü)
+
         ayrim_orani = random.uniform(0, 1)
         nokta1 = int(len(suite1) * ayrim_orani) + 1
         nokta2 = int(len(suite2) * ayrim_orani) + 1
 
-        # Çocuk 1: parent1'in başı + parent2'nin sonu
+
         child1_suite = suite1[:nokta1] + suite2[nokta2:]
-        # Çocuk 2: parent2'nin başı + parent1'in sonu
+
         child2_suite = suite2[:nokta2] + suite1[nokta1:]
 
-        # Bloat kontrolü — tez s.39: MAX_TEST_SUITE_SIZE aşılmamalı
+
         child1_suite = child1_suite[:self.max_test_suite_size]
         child2_suite = child2_suite[:self.max_test_suite_size]
 
-        # En az 1 senaryo olmalı
+
         if not child1_suite:
             child1_suite = [self._create_test_scenario()]
         if not child2_suite:
@@ -517,28 +505,20 @@ class GeneticAlgorithm(SearchAlgorithm):
         child2 = {"test_suite": copy.deepcopy(child2_suite), "fitness": 0.0}
         return child1, child2
 
-    # ─────────────────────────────────────────────
-    # MUTATE — Silme / Değiştirme / Ekleme
-    # Tez Bölüm 3.5.4: her komut 1/|T| olasılıkla mutasyona uğrar
-    # ─────────────────────────────────────────────
+
     def mutate(self, individual):
-        """
-        Her test senaryosundaki her komut için 1/|T| olasılıkla:
-        - SİLME:      komutu sil
-        - DEĞİŞTİRME: komutu yeni rastgele komutla değiştir
-        - EKLEME:     komutun ardına yeni komut ekle
-        """
+
         mutated_suite = []
 
         for scenario in individual["test_suite"]:
-            total_len = len(scenario)          # |T|
+            total_len = len(scenario)      
             if total_len == 0:
                 mutated_suite.append(scenario)
                 continue
 
             constructor = next((stmt for stmt in scenario if stmt.get("type") == "constructor"), None)
             obj_var = constructor["var"] if constructor else self._object_name()
-            mutation_prob = 1.0 / total_len    # tezdeki 1/|T| olasılığı
+            mutation_prob = 1.0 / total_len   
             new_scenario = []
 
             for stmt in scenario:
@@ -546,28 +526,28 @@ class GeneticAlgorithm(SearchAlgorithm):
                     action = random.choice(["delete", "replace", "insert"])
 
                     if action == "delete":
-                        # Yapıcı komut silinmesin — nesne oluşturulmadan metot çağrılamaz
+
                         if stmt["type"] == "constructor":
                             new_scenario.append(stmt)
-                        # else: atla (sil)
+
 
                     elif action == "replace":
                         if stmt["type"] == "constructor":
-                            new_scenario.append(stmt)  # yapıcıyı koru
+                            new_scenario.append(stmt)  
                         else:
                             stmt_type = self._choose_statement_type()
                             new_scenario.append(self._create_statement(stmt_type, obj_var))
 
                     elif action == "insert":
-                        new_scenario.append(stmt)  # mevcut komutu koru
-                        # Bloat kontrolü
+                        new_scenario.append(stmt) 
+
                         if len(new_scenario) < self.max_statement_count:
                             stmt_type = self._choose_statement_type()
                             new_scenario.append(self._create_statement(stmt_type, obj_var))
                 else:
                     new_scenario.append(stmt)
 
-            # Senaryo tamamen boşaldıysa en az yapıcı komutu ekle
+
             if not new_scenario:
                 new_scenario.append(self._constructor_statement(obj_var))
 
@@ -579,10 +559,10 @@ class GeneticAlgorithm(SearchAlgorithm):
         return individual
 
     def run(self, sut_class):
-        # 1. Popülasyonu başlat
+
         population = self.initialize_population()
 
-        # İlk fitness hesapla
+
         for ind in population:
             self.evaluate_fitness(ind, sut_class)
 
@@ -591,16 +571,16 @@ class GeneticAlgorithm(SearchAlgorithm):
         best_fitness_seen = float("inf")
         current_mutation_rate = self.mutation_rate
 
-        # 2. Nesiller boyunca evrim
+
         for gen in range(self.generations):
-            # En iyi bireyi takip et
+
             population = sorted(population, key=lambda x: x["fitness"])
             current_best = population[0]
 
             if best_overall is None or current_best["fitness"] < best_overall["fitness"]:
                 best_overall = copy.deepcopy(current_best)
 
-            # Local minimum tespiti: belirli bir süre gelişme yoksa çeşitliliği artır.
+
             improvement = best_fitness_seen - current_best["fitness"]
             if improvement > 1e-6:
                 best_fitness_seen = current_best["fitness"]
@@ -612,16 +592,15 @@ class GeneticAlgorithm(SearchAlgorithm):
             if stagnant_generations >= 8:
                 current_mutation_rate = min(0.6, current_mutation_rate * 1.5)
 
-                # Random immigrants: en kötü yüzdeyi yeni bireylerle değiştir.
+
                 immigrants_count = max(2, int(self.population_size * 0.2))
                 for i in range(immigrants_count):
                     population[-(i + 1)] = self.create_individual()
 
-                # Yeni bireylerin fitness'ını hesapla.
                 for ind in population[-immigrants_count:]:
                     self.evaluate_fitness(ind, sut_class)
 
-                # Archive reset'i kısmi yap: sıkışmada yeni coverage kombinasyonlarına alan aç.
+
                 self.coverage_archive.clear()
                 stagnant_generations = 0
 
@@ -630,17 +609,17 @@ class GeneticAlgorithm(SearchAlgorithm):
                 f"| MutRate={current_mutation_rate:.3f} | Stagnant={stagnant_generations}"
             )
 
-            # 3. Parent seçimi (elit + tournament)
+
             elites, parents = self.select_parents(population)
 
-            # 4. Yeni nesil oluştur
+
             new_population = elites.copy()
 
-            # Crossover ile çocuk üret
+
             for parent1, parent2 in parents:
                 child1, child2 = self.crossover(parent1, parent2)
 
-                # Mutation uygula
+
                 if random.random() < current_mutation_rate:
                     child1 = self.mutate(child1)
                 if random.random() < current_mutation_rate:
@@ -653,13 +632,12 @@ class GeneticAlgorithm(SearchAlgorithm):
                 if len(new_population) >= self.population_size:
                     break
 
-            # 5. Fitness hesapla
+
             for ind in new_population:
                 self.evaluate_fitness(ind, sut_class)
 
             population = new_population
 
-        # 6. Final sonuç
         population = sorted(population, key=lambda x: x["fitness"])
         best = population[0]
         final_best = best_overall if best_overall is not None else best
